@@ -39,13 +39,17 @@ FUNDING = re.compile(
 
 PARTNERSHIP = re.compile(
     r"\b(mou|memorandum of understanding|partnership with|partner(ed|ing)? with|to partner with|"
-    r"signed (an? )?(agreement|mou|partnership)|tie-?up with|we have (renewed|signed))\b", re.I)
+    r"(signed|signs|signing|inked|inks)\b[^.]{0,50}\b(agreement|mou|memorandum|partnerships?)|"
+    r"\d+(st|nd|rd|th) (state |formal |legal )?partnership|tie-?up with|we have (renewed|signed))\b", re.I)
+# Government and public bodies, including courts, whose adoption or partnership is news in itself
+GOV_BODY = (r"chief minister|hon'?ble|minister|governor|government of \w+|govt\.? of \w+|niti aayog|ministry of|"
+            r"state government|district administration|zilla parishad|municipal corporation|high courts?|"
+            r"supreme court|e-?courts?|department of|police|district collector")
 GOVERNMENT = re.compile(
-    r"\b(chief minister|hon'?ble|minister|governor|government of \w+|govt\.? of \w+|niti aayog|ministry of|"
-    r"state government|district administration|zilla parishad|municipal corporation)\b[^.]{0,140}"
-    r"\b(launch\w*|inaugurat\w*|sign\w*|flag\w*|adopt\w*|announc\w*|releas\w*|felicitat\w*|recogni\w*)\b|"
-    r"\b(launch\w*|inaugurat\w*|sign\w*|adopt\w*|releas\w*)\b[^.]{0,140}"
-    r"\b(chief minister|hon'?ble|minister|governor|government of \w+|govt\.? of \w+|state government)\b", re.I)
+    r"\b(" + GOV_BODY + r")\b[^.]{0,140}"
+    r"\b(launch\w*|inaugurat\w*|sign\w*|flag\w*|adopt\w*|announc\w*|releas\w*|felicitat\w*|recogni\w*|partner\w*|mou)\b|"
+    r"\b(launch\w*|inaugurat\w*|sign\w*|adopt\w*|releas\w*|partnership)\b[^.]{0,140}"
+    r"\b(" + GOV_BODY + r")\b", re.I)
 MILESTONE = re.compile(
     r"\b((major|new|big|key|important|significant|huge|\d+\w*) milestone|now reaching|reaching more|is now (in|live|available|reaching)|"
     r"expand(s|ed|ing)? (to|into|our|across)|expansion|scal(e|ed|ing) (to|up|across)|"
