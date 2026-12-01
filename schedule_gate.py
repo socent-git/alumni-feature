@@ -3,7 +3,7 @@
 
 GitHub's cron is best effort: runs can start hours late or not at all. The workflow wakes
 often (and an outside alarm such as cron-job.org can trigger it with mode=auto) and asks:
-  full  - it's 08:00 IST or later and today's full check (with LinkedIn pages) hasn't run
+  full  - the latest 08:00 or 20:00 IST full check (with LinkedIn pages) hasn't run yet
   news  - the latest of the fixed check times (02:00, 14:00, 20:00 IST) has passed since the last check
   skip  - nothing due
 Checks stay on the fixed times even when one runs late: a late 08:00 check doesn't push 14:00 back.
@@ -18,8 +18,8 @@ from datetime import datetime, timedelta, timezone
 
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "run_state.json")
 IST = timezone(timedelta(hours=5, minutes=30))
-FULL_AT_HOUR = 8       # IST
-CHECK_HOURS = (2, 8, 14, 20)  # IST; 08:00 is the full check, the others news checks
+CHECK_HOURS = (2, 8, 14, 20)  # IST
+FULL_HOURS = (8, 20)          # IST; these also read LinkedIn company pages, the others are news only
 
 
 def load():
@@ -30,19 +30,24 @@ def load():
         return {}
 
 
+def latest_slot(local, hours):
+    """The most recent of the given IST hours at or before `local` (it may be yesterday's)."""
+    return max(local.replace(hour=h, minute=0, second=0, microsecond=0) - timedelta(days=d)
+               for h in hours for d in (0, 1)
+               if local.replace(hour=h, minute=0, second=0, microsecond=0) - timedelta(days=d) <= local)
+
+
 def decide(now=None):
     now = now or datetime.now(timezone.utc)
     state = load()
-    today = now.astimezone(IST).strftime("%Y-%m-%d")
-    if now.astimezone(IST).hour >= FULL_AT_HOUR and state.get("last_full_date") != today:
-        return "full"
-    # The most recent fixed check time at or before now (it may be yesterday's 20:00)
     local = now.astimezone(IST)
-    slot = max(local.replace(hour=h, minute=0, second=0, microsecond=0) - timedelta(days=d)
-               for h in CHECK_HOURS for d in (0, 1)
-               if local.replace(hour=h, minute=0, second=0, microsecond=0) - timedelta(days=d) <= local)
+    last_full = state.get("last_full_utc")
+    if not last_full and state.get("last_full_date"):  # state written before twice-daily full checks
+        last_full = f"{state['last_full_date']}T{FULL_HOURS[0]:02d}:00:00+05:30"
+    if not last_full or datetime.fromisoformat(last_full) < latest_slot(local, FULL_HOURS):
+        return "full"
     last = state.get("last_run_utc")
-    if not last or datetime.fromisoformat(last) < slot:
+    if not last or datetime.fromisoformat(last) < latest_slot(local, CHECK_HOURS):
         return "news"
     return "skip"
 
@@ -53,6 +58,7 @@ def record(kind, now=None):
     state["last_run_utc"] = now.isoformat(timespec="seconds")
     if kind == "full":
         state["last_full_date"] = now.astimezone(IST).strftime("%Y-%m-%d")
+        state["last_full_utc"] = now.isoformat(timespec="seconds")
     with open(STATE, "w") as f:
         json.dump(state, f, indent=1, sort_keys=True)
 
