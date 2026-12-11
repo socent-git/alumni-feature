@@ -129,3 +129,112 @@ def key_sentence(title, summary, via, kind=None, words=34):
         best = best[0].upper() + best[1:]
     cut = best.rstrip("…").split()
     return " ".join(cut[:words]) + ("…" if len(cut) > words or best.endswith("…") else "")
+
+
+# ---------- who gave it / who it is with ----------
+# A proper name: capitalised words, joined by small words ("Ministry of Women and Child Development",
+# "Fondation Pierre Fabre", "ILSS-KCADT AI Awards 2026"). Stops at a lower-case word or punctuation.
+_WORD = r"(?:(?:Mr|Ms|Mrs|Dr|Prof|Smt|Shri|Sri|St)\.|[A-Z0-9](?:[\w&’'\-]|\.(?=\w))*|\([A-Z](?:[\w&’'\-]|\.(?=\w))*\))"
+NAME = _WORD + r"(?:\s+(?:(?:of|and|for|the|&|de|du|on|in|to)\s+)*" + _WORD + r"){0,9}"
+AWARD_WORD = (r"(?i:awards?|prizes?|grants?|fellowships?|hall of fame|medals?|honou?rs?|atlas|list|"
+              r"challenge|innovations?|cohort|collection|accelerator|cup|trophy)\b")
+# "the 5th Nexus of Good Annual Award 2026", "HundrEDorg's hall of fame 2026"
+AWARD_NAME = re.compile(r"((?:[A-Z0-9](?:[\w&’'\-]|\.(?=\w))*\s+(?:(?:of|and|for|the|&|in|on)\s+)*){0,9}"
+                        + AWARD_WORD + r"(?:\s+(?:19|20)\d\d)?)")
+GRANT_NAME = re.compile(r"((?:[A-Z0-9](?:[\w&’'\-]|\.(?=\w))*\s+(?:(?:of|and|for|the|&|in|on)\s+)*){0,9}"
+                        r"(?i:grants?|fund|fellowships?|round|awards?|prizes?)\b)")
+AWARD_LEAD = re.compile(
+    r"\b(?:won|wins|winning|received|receives?|honou?red with|awarded|conferred(?: with)?|named (?:in|to|among|as one of|one of)|"
+    r"selected (?:as |to be )?(?:one of|among|for|in)|finalists? (?:for|at|in|of)|nominated (?:for|at)|"
+    r"shortlisted (?:for|in)|through|part of|recipients? of|winners? of|listed (?:in|on|among))\s+"
+    r"(?:the\s+|an?\s+|one of the\s+)?(?:\d+ finalists (?:for|of|at) the\s+)?(" + NAME + ")")
+GIVER = re.compile(
+    r"\b(?i:(?:hosted|given|presented|awarded|conferred|organi[sz]ed|instituted|announced|recogni[sz]ed|"
+    r"selected|named|chosen|funded|backed|supported) by|(?:grant|support|funding|recognition|award) from|"
+    r"thank(?:s| you) (?:to )?|grateful to)\s+(?:the\s+)?(" + NAME + ")")
+BY = re.compile(r"\bby\s+(?:the\s+)?(" + NAME + ")")
+POSSESSIVE = re.compile(r"(" + NAME + r")\s*[’']s\s+(?:" + NAME + r"\s+)?" + AWARD_WORD)
+PARTNER = re.compile(
+    r"\b(?:(?:[Pp]artner(?:ship|ed|ing|s)?|[Tt]ie-?up|MoU|MOU|[Mm]emorandum of [Uu]nderstanding|[Cc]ollaborat\w+|"
+    r"joining hands|joined hands|teamed up|associat\w+)\s+(?:with|between)|[Ii]n partnership with|"
+    r"[Ss]upported by|[Pp]owered by|in association with)\s+(?:the\s+|our partner\s+)?(" + NAME + ")")
+PARTNER_ACTOR = re.compile(r"(" + NAME + r")\s+(?:partnered|has partnered|is partnering|teamed up|joined hands)\s+with")
+GOV_NAME = re.compile(
+    r"\b((?:Hon'?ble\s+)?(?:Chief Minister|CM|Deputy Chief Minister|Governor|Union Minister|Minister|Ministry|Department|"
+    r"Directorate|Government|Govt\.?|High Court|Supreme Court|District Collector|District Administration|"
+    r"Municipal Corporation|Zilla Parishad|NITI Aayog|State Rural Livelihoods? (?:Mission|Society)|Police)"
+    r"(?:\s+(?:of|for)\s+" + NAME + r")?(?:,\s+(?:Government|Govt\.?)\s+of\s+" + NAME + r")?)")
+GOV_BEFORE = re.compile(r"(" + NAME + r"\s+(?:Government|Police|High Court|Municipal Corporation|Zilla Parishad))\b")
+MEDIA_NAME = re.compile(
+    r"\b(?:featured (?:in|on|by)|covered by|interview(?:ed)? (?:with|by|in|on)|published (?:in|on|by)|"
+    r"(?:spoke|speaking|speak|panel\w*|keynote) at|on the)\s+(?:the\s+)?(" + NAME + ")")
+GENERIC = re.compile(r"^(?:We|Our|The|This|It|LinkedIn|India|Indian|In|A|An|I|Read|Click|Thank|Thanks|Today|"
+                     r"Here|Congratulations|Proud|Delighted|Excited)$")
+
+
+def _tidy(name, own=()):
+    name = re.sub(r"^(?:the|a|an|our|their|Chief Guest|Guest of Honou?r)\s+", "", (name or "").strip())
+    name = re.sub(r"[\s.,;:’'\-]+$", "", re.sub(r"\s+(?:of|and|for|the|&|in|on|to)$", "", name))
+    name = re.sub(r"\s*\((?:[^)]*)$", "", name)  # unclosed bracket
+    if not name or GENERIC.match(name) or len(name) < 2:
+        return ""
+    low = name.lower()
+    if any(o and (o in low or low in o) for o in own):
+        return ""  # the organisation itself
+    return name[:90]
+
+
+def _first(rx, text, own, group=1):
+    for m in rx.finditer(text):
+        n = _tidy(m.group(group), own)
+        if n:
+            return n
+    return ""
+
+
+def details(title, summary, via, kind, own_names=(), outlet=""):
+    """(award, counterpart) for an item, in plain words; empty strings when the text doesn't say.
+
+    award        the award, prize, list or grant won (achievements only)
+    counterpart  who gave it (achievements), the partner or government body, or the outlet for news
+    """
+    own = [n.lower() for n in own_names if n]
+    reposted_from = re.match(r"^Reposted from ([^:]+): ", title)
+    title = re.sub(r"^Reposted( from [^:]+)?: ", "", title)
+    text = NOISE.sub(" ", unicode_plain(f"{title}. {summary or ''}"))
+    text = re.sub(r"\s+", " ", text)
+    award = counterpart = ""
+    if kind == "Grant / funding" and re.search(r"social stock exchange|\bSSE\b", text, re.I):
+        award = "Listed on the Social Stock Exchange"
+        counterpart = "NSE" if re.search(r"\bNSE\b|National Stock Exchange", text) else "BSE"
+    elif kind == "Grant / funding":
+        award = _first(GRANT_NAME, text, ())
+        counterpart = _first(GIVER, text, own) or _first(BY, text, own)
+    elif kind == "Award / recognition":
+        award = _first(AWARD_NAME, text, ()) or _first(AWARD_LEAD, text, ())
+        if award and not re.search(AWARD_WORD, award) and len(award.split()) < 3:
+            award = ""  # "12", "Founder and CEO": not the name of anything
+        counterpart = _first(GIVER, text, own) or _first(POSSESSIVE, text, own) or _first(BY, text, own)
+    elif kind == "Partnership":
+        counterpart = _first(PARTNER, text, own) or _first(PARTNER_ACTOR, text, own)
+        if not counterpart and reposted_from:
+            counterpart = _tidy(reposted_from.group(1), own)  # the partner's own post, shared by the org
+    elif kind == "Government":
+        counterpart = _first(GOV_NAME, text, own) or _first(GOV_BEFORE, text, own)
+    elif kind == "Media / speaking":
+        counterpart = _first(MEDIA_NAME, text, own)
+    own_award = re.match(r"(" + NAME + r")[’']s\s+(.+)$", award)
+    if own_award and counterpart in ("", _tidy(own_award.group(1), own)) and re.search(AWARD_WORD, own_award.group(2)):
+        # "HundrED's Hall of Fame 2026": the award is the Hall of Fame, HundrED gave it
+        counterpart = _tidy(own_award.group(1), own)
+        award = own_award.group(2)
+    if award[:1].islower():
+        award = award[0].upper() + award[1:]
+    if not counterpart and via.startswith(NEWS):
+        counterpart = outlet
+    return award, counterpart
+
+
+def unicode_plain(text):
+    import unicodedata
+    return unicodedata.normalize("NFKC", text)

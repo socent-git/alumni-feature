@@ -107,3 +107,10 @@ python3 monitor.py --dry-run --news-only --days 2         # what a daytime run s
 
 Results are logged in `data/updates.csv`; `data/seen.json` remembers what's
 already been reported.
+
+For achievements and notable updates, the email and the log also say **what was won and who
+it came from**: the award, prize or grant name, and who gave it, the partner, the government
+body, or the outlet (columns `award` and `given_by_or_partner` in the log). These are read from
+the post or article text by `classify.details()`, without any AI service. When the text doesn't
+name them (a post cut off before the partner's name, say), the field is left blank rather than
+guessed.

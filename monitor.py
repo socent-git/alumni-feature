@@ -38,6 +38,9 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 COMPANIES = os.path.join(ROOT, "data", "companies.csv")
 SEEN = os.path.join(ROOT, "data", "seen.json")
 UPDATES = os.path.join(ROOT, "data", "updates.csv")
+# award: the award, prize, list or grant won; counterpart: who gave it, the partner or government body, or the outlet
+UPDATE_COLUMNS = ["found_on", "organisation", "category", "source", "published", "status", "checks_passed",
+                  "title", "url", "award", "given_by_or_partner"]
 UA = "Mozilla/5.0 (compatible; org-update-monitor/1.0)"
 EXA_URL = "https://mcp.exa.ai/mcp"
 JUNK_TITLE = re.compile(r'^(tags?|category|categories|author|topics?|archives?)\s*:|^"?[a-z0-9-]+"?$|'
@@ -218,7 +221,7 @@ def linkedin_page(c, days):
             "url": link.group(1) if link else f"https://www.linkedin.com/feed/update/urn:li:activity:{aid}/",
             # LinkedIn activity IDs carry their creation time in the top 41 bits (ms since epoch)
             "published": datetime.fromtimestamp((int(aid) >> 22) / 1000, timezone.utc),
-            "summary": text[:600],
+            "summary": text[:1500],  # long enough to name the partner or award giver
             "source": "LinkedIn",
             "via": "LinkedIn page",
         })
@@ -327,6 +330,8 @@ def collect(c, days, skip=()):
             i["tier"], i["kind"] = classify.classify(i["title"], i["summary"], i["via"], employee_repost=staff,
                                                      media_org="notable" in c.get("skip", ""))
             i["category"] = f"{classify.TIER_NAMES[i['tier']]}: {i['kind']}"
+            i["award"], i["counterpart"] = classify.details(i["title"], i["summary"], i["via"], i["kind"],
+                                                            aliases(c), outlet=source_name(i))
             i["company"] = c["name"]
             i["founders"] = founders(c)
             found.append(i)
@@ -477,7 +482,11 @@ def stories(items, tier):
         # A news headline is the crispest statement; otherwise the newest post
         group.sort(key=lambda i: (not i["via"].startswith(classify.NEWS), -i["published"].timestamp()))
         best = group[0]
+        # The clearest item may not name the award or partner; another post or article often does
+        award = next((i["award"] for i in group if i.get("award")), "")
+        counterpart = next((i["counterpart"] for i in group if i.get("counterpart")), "")
         out.append({"company": company, "kind": kind, "best": best, "others": group[1:],
+                    "award": award, "counterpart": counterpart,
                     "what": classify.key_sentence(best["title"], best["summary"], best["via"], kind)})
     return out
 
@@ -487,6 +496,20 @@ def source_name(i):
         m = re.search(r"\s[-|¦–]\s+([^-|¦–]+)$", i["title"])
         return m.group(1).strip() if m else (i.get("source") or "news article")
     return {"LinkedIn page": "their LinkedIn page", "Own website": "their website"}.get(i["via"], "LinkedIn post")
+
+
+# What the counterpart column means for each kind of update
+COUNTERPART_LABEL = {"Award / recognition": "Given by", "Grant / funding": "Given by", "Partnership": "Partner",
+                     "Government": "Government body", "Media / speaking": "Outlet / event"}
+
+
+def details_line(s):
+    """'Award: X · Given by: Y' for a story, or "" when neither is known. News already names its outlet."""
+    parts = [f"Award: {s['award']}"] if s.get("award") else []
+    label = COUNTERPART_LABEL.get(s["kind"])
+    if label and s.get("counterpart"):
+        parts.append(f"{label}: {s['counterpart']}")
+    return " · ".join(parts)
 
 
 def routine_groups(items):
@@ -563,6 +586,8 @@ def render(posted, failed_sources, n_companies, days, held=0, check="check", whe
         lines.append("\n📣 *HIGHLIGHTS TO EVANGELISE*")
         for n, h in enumerate(top, 1):
             lines.append(f"*{n}. {h['company']}* — {h['kind']}: {esc(h['what'])}")
+            if details_line(h):
+                lines.append(esc(details_line(h)))
             lines.append(f"Amplify via: {' + '.join(h['channels'])} · <{h['best']['url']}|open source>")
     for tier, emoji, name, about in SECTIONS:
         group = stories(posted, tier)
@@ -573,6 +598,8 @@ def render(posted, failed_sources, n_companies, days, held=0, check="check", whe
             b = s["best"]
             lines.append(f"*{n}. {s['company']}* — {s['kind']}")
             lines.append(f"{esc(s['what'])}")
+            if details_line(s):
+                lines.append(esc(details_line(s)))
             more = "".join(f", <{o['url']}|{esc(source_name(o))}>" for o in s["others"][:4])
             extra = f" (+{len(s['others']) - 4} more)" if len(s["others"]) > 4 else ""
             lines.append(f"Source: <{b['url']}|{esc(source_name(b))}>{more}{extra} · {b['published']:%d %b}")
@@ -610,7 +637,8 @@ def render_html(posted, failed_sources, n_companies, days, held=0, check="check"
                    '<h3 style="margin:0 0 6px;color:#276749">📣 HIGHLIGHTS TO EVANGELISE</h3>'
                    '<ol style="margin:0">')
         for h in top:
-            out.append(f'<li style="margin-bottom:10px"><b>{e(h["company"])}</b> — {e(h["kind"])}: {e(h["what"])}<br>'
+            info = f'<span style="color:#444">{e(details_line(h))}</span><br>' if details_line(h) else ""
+            out.append(f'<li style="margin-bottom:10px"><b>{e(h["company"])}</b> — {e(h["kind"])}: {e(h["what"])}<br>{info}'
                        f'<span style="color:#276749"><b>Amplify via:</b> {e(" + ".join(h["channels"]))}</span>'
                        f' · {link(h["best"], "open source")}</li>')
         out.append("</ol></div>")
@@ -626,7 +654,9 @@ def render_html(posted, failed_sources, n_companies, days, held=0, check="check"
             more = "".join(", " + link(o, source_name(o)) for o in s["others"][:4])
             extra = f" (+{len(s['others']) - 4} more)" if len(s["others"]) > 4 else ""
             out.append(f'<li style="margin-bottom:10px"><b>{e(s["company"])}</b> — {e(s["kind"])}<br>'
-                       f'{e(s["what"])}<br><span style="font-size:12px;color:#555">Source: '
+                       f'{e(s["what"])}<br>'
+                       + (f'<span style="color:#444">{e(details_line(s))}</span><br>' if details_line(s) else "")
+                       + f'<span style="font-size:12px;color:#555">Source: '
                        f'{link(b, source_name(b))}{more}{extra} · {b["published"]:%d %b}</span></li>')
         out.append("</ol>")
     routine = routine_groups(posted)
@@ -686,6 +716,7 @@ def tracker_post(posted, check):
     items = [{
         "id": key_for(st["best"]), "organisation": st["company"], "type": st["kind"],
         "summary": st["what"], "url": st["best"]["url"], "source": st["best"]["via"],
+        "award": st["award"], "counterpart": st["counterpart"],
         "published": st["best"]["published"].strftime("%Y-%m-%d"),
     } for st in stories(posted, "A") + stories(posted, "B")]
     body = json.dumps({"secret": os.environ.get("TRACKER_SECRET", ""), "check": check, "items": items}).encode()
@@ -816,15 +847,20 @@ def main():
     with open(SEEN, "w") as f:
         json.dump(seen, f, indent=0, sort_keys=True)
     write_header = not os.path.exists(UPDATES)
+    if not write_header:
+        with open(UPDATES, encoding="utf-8", newline="") as f:
+            lines = f.read().split("\n", 1)
+        if lines[0].strip() != ",".join(UPDATE_COLUMNS):  # log from before the award/partner columns
+            with open(UPDATES, "w", encoding="utf-8", newline="") as f:
+                f.write(",".join(UPDATE_COLUMNS) + "\r\n" + (lines[1] if len(lines) > 1 else ""))
     with open(UPDATES, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if write_header:
-            w.writerow(["found_on", "organisation", "category", "source", "published", "status", "checks_passed",
-                        "title", "url"])
+            w.writerow(UPDATE_COLUMNS)
         for i in new:
             w.writerow([today, i["company"], i["category"], i["via"], i["published"].strftime("%Y-%m-%d"),
                         "posted" if i in posted else "unconfirmed" if i in unconfirmed else "held",
-                        "; ".join(i["checks"]), i["title"], i["url"]])
+                        "; ".join(i["checks"]), i["title"], i["url"], i.get("award", ""), i.get("counterpart", "")])
 
 
 if __name__ == "__main__":
